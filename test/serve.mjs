@@ -20,6 +20,29 @@ const env = {
   }
 };
 
+const mock = process.env.MOCK_TURN || '';
+if (mock === 'metered') { env.METERED_APP = 'demoapp'; env.METERED_API_KEY = 'demo-key'; }
+if (mock === 'cloudflare') { env.TURN_KEY_ID = 'demo-key-id'; env.TURN_API_TOKEN = 'demo-token'; }
+if (mock) {
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (input, opts) => {
+    const url = typeof input === 'string' ? input : (input && input.url) || '';
+    if (url.includes('metered.live')) {
+      return new Response(JSON.stringify([
+        { urls: 'stun:stun.relay.metered.ca:80' },
+        { urls: 'turn:standard.relay.metered.ca:80', username: 'mock-user', credential: 'mock-cred' },
+        { urls: 'turns:standard.relay.metered.ca:443', username: 'mock-user', credential: 'mock-cred' }
+      ]), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (url.includes('rtc.live.cloudflare.com')) {
+      return new Response(JSON.stringify({
+        iceServers: { urls: ['turn:turn.cloudflare.com:3478?transport=udp'], username: 'cf-user', credential: 'cf-pass' }
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    return realFetch(input, opts);
+  };
+}
+
 const port = Number(process.env.PORT || 8123);
 createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost:' + port);

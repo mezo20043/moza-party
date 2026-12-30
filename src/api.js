@@ -61,11 +61,48 @@ var __api = (function () {
     if (!found && club.members.length < MAX_MEMBERS) club.members.push({ name: n, at: new Date().toISOString() });
   }
 
+  /* Short-lived TURN credentials. Nothing is hard-coded: whichever free service the account
+     has enabled supplies the values, and the key never reaches the browser.
+     - Metered Open Relay: env.METERED_APP + env.METERED_API_KEY
+     - Cloudflare Realtime TURN: env.TURN_KEY_ID + env.TURN_API_TOKEN
+     Returns 503 turn-not-configured until one of them exists. */
+  async function turnCredentials(env) {
+    var ttl = Number(env.TURN_TTL) || 3600;
+    if (ttl < 600) ttl = 600;
+    if (ttl > 86400) ttl = 86400;
+
+    if (env.METERED_APP && env.METERED_API_KEY) {
+      var u = 'https://' + env.METERED_APP + '.metered.live/api/v1/turn/credentials?apiKey=' + encodeURIComponent(env.METERED_API_KEY);
+      var r = await fetch(u);
+      if (!r.ok) return out({ error: 'turn-upstream', status: r.status }, 502);
+      var list = await r.json();
+      if (!Array.isArray(list) || !list.length) return out({ error: 'turn-empty' }, 502);
+      return out({ provider: 'metered', iceServers: list, ttl: ttl });
+    }
+
+    if (env.TURN_KEY_ID && env.TURN_API_TOKEN) {
+      var res = await fetch('https://rtc.live.cloudflare.com/v1/turn/keys/' + env.TURN_KEY_ID + '/credentials/generate', {
+        method: 'POST',
+        headers: { authorization: 'Bearer ' + env.TURN_API_TOKEN, 'content-type': 'application/json' },
+        body: JSON.stringify({ ttl: ttl })
+      });
+      if (!res.ok) return out({ error: 'turn-upstream', status: res.status }, 502);
+      var j = await res.json();
+      if (!j || !j.iceServers) return out({ error: 'turn-shape' }, 502);
+      return out({ provider: 'cloudflare', iceServers: [j.iceServers], ttl: ttl });
+    }
+
+    /* 200 with an empty list: no TURN configured is a normal state, and a non-2xx here
+       would show up as a failed request in every visitor's console. */
+    return out({ configured: false, iceServers: [] });
+  }
+
   return async function handle(request, env, url) {
     var parts = url.pathname.replace(/^\/api\/?/, '').split('/').filter(Boolean);
     var method = request.method.toUpperCase();
 
     if (parts[0] === 'health') return out({ ok: true, kv: !!(env && env.CLUBS) });
+    if (parts[0] === 'turn' && method === 'GET') return await turnCredentials(env);
     if (parts[0] !== 'clubs') return out({ error: 'not-found' }, 404);
     if (!env || !env.CLUBS) return out({ error: 'storage-unavailable' }, 503);
 

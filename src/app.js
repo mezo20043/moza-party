@@ -43,22 +43,41 @@
   const PREFIX = 'sahrax7-';
   const ALPHA = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
   const LANG_NAMES = { ara: 'Arabic', eng: 'English', fre: 'French', tur: 'Turkish', spa: 'Spanish', ger: 'German', ita: 'Italian' };
-  /* TURN fallback: empty until a free TURN service is enabled for this account.
-     Fill with the service's iceServers entries and direct/STUN stays the first path ICE tries;
-     TURN is only used when a direct route cannot be found. The room's Info tab reports which
-     path a connection actually took. */
+  /* ICE: STUN first, TURN appended at runtime from /api/turn (empty until a free TURN
+     service is configured on the server). ICE still prefers a direct route and only relays
+     when no direct path can be found; the room's Info tab reports which path was used. */
+  const BASE_ICE = [
+    { urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] },
+    { urls: 'stun:stun.cloudflare.com:3478' }
+  ];
   const TURN_FALLBACK = [];
-  const PEER_OPTS = {
-    debug: 0,
-    config: {
-      iceServers: [
-        { urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] },
-        { urls: 'stun:stun.cloudflare.com:3478' }
-      ].concat(TURN_FALLBACK),
-      iceTransportPolicy: 'all',
-      sdpSemantics: 'unified-plan'
-    }
-  };
+  let turnReady = null;
+
+  function loadTurnServers() {
+    if (turnReady) return turnReady;
+    turnReady = fetch('/api/turn')
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (j) {
+        if (j && Array.isArray(j.iceServers) && j.iceServers.length) {
+          j.iceServers.forEach(function (s) { TURN_FALLBACK.push(s); });
+          S.turnProvider = j.provider || 'turn';
+        }
+        return TURN_FALLBACK.length > 0;
+      })
+      .catch(function () { return false; });
+    return turnReady;
+  }
+  function iceServers() { return BASE_ICE.concat(TURN_FALLBACK); }
+  function peerOpts() {
+    return {
+      debug: 0,
+      config: { iceServers: iceServers(), iceTransportPolicy: 'all', sdpSemantics: 'unified-plan' }
+    };
+  }
+  function withTurn(fn) {
+    const cap = new Promise(function (res) { setTimeout(res, 2500); });
+    Promise.race([loadTurnServers(), cap]).then(fn, fn);
+  }
 
   /* ---------------- state ---------------- */
   const S = {
@@ -297,11 +316,16 @@
   }
 
   function startHost() {
+    withTurn(startHostNow);
+  }
+
+  function startHostNow() {
     const id = PREFIX + S.code;
     S.myId = id;
     let peer;
-    try { peer = new window.Peer(id, PEER_OPTS); }
+    try { peer = new window.Peer(id, peerOpts()); }
     catch (e) { setStatus('Browser not supported', 'bad'); showHint('Browser not supported', 'Try a recent Chrome or Safari.'); return; }
+    S.iceServers = iceServers();
     S.peer = peer;
 
     peer.on('open', function () {
@@ -336,9 +360,14 @@
   }
 
   function startGuest() {
+    withTurn(startGuestNow);
+  }
+
+  function startGuestNow() {
     let peer;
-    try { peer = new window.Peer(null, PEER_OPTS); }
+    try { peer = new window.Peer(null, peerOpts()); }
     catch (e) { setStatus('Browser not supported', 'bad'); return; }
+    S.iceServers = iceServers();
     S.peer = peer;
 
     peer.on('open', function (id) {

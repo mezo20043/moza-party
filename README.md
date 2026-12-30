@@ -68,11 +68,29 @@ take up to a minute to appear from another region; the club page retries and say
 5. Play, pause and seek on the host — the guest follows. Chat, subtitles, reactions and Talk work
    both ways.
 
+## TURN (relay fallback)
+
+STUN alone cannot connect two peers that are both behind carrier-grade NAT, which is the normal
+case on mobile data. The app therefore asks the server for relay credentials at startup:
+
+- `GET /api/turn` returns `{configured, provider, iceServers, ttl}`.
+- With `METERED_APP` + `METERED_API_KEY` set on the Pages project it proxies Metered's Open Relay
+  credential endpoint (free 20 GB/month, needs a free account).
+- With `TURN_KEY_ID` + `TURN_API_TOKEN` set it mints short-lived Cloudflare Realtime TURN
+  credentials (free 1,000 GB/month, needs the Realtime product enabled on the account).
+- With neither set it returns `{configured: false, iceServers: []}` and the app runs STUN-only.
+
+The keys stay on the server; the browser only ever sees short-lived credentials. `TURN_FALLBACK`
+in `src/app.js` is filled from that response, appended after the STUN servers, so ICE still tries a
+direct route first and relays only when it has to. The room's Info tab reports which path the
+connection actually took, and the same value is logged to the console as `[moza] connection path`.
+
+Nothing is enabled yet: no TURN account has been created and no key is configured.
+
 ## Known limits
 
 - The host's tab must stay open; closing it ends the stream.
 - iOS hosts: `captureStream()` on a local file may be unavailable — use "Share a tab" instead.
-- No TURN server is configured yet, so two networks with strict NAT can fail to connect.
-  `TURN_FALLBACK` in `src/app.js` is where free TURN credentials go; direct/STUN stays the first
-  path ICE tries, and the room's Info tab reports which path a connection used.
+- TURN is wired but not enabled (see the TURN section above). Until a key is configured, two
+  networks with strict NAT can fail to connect.
 - Cloud browser tabs and the host keeping the tab open need a paid server; both are out of scope.
